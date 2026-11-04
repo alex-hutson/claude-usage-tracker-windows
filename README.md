@@ -166,6 +166,12 @@ python -c "import sys; print(sys.executable)"
 
 The path should contain `Programs\Python` not `WindowsApps`. If it shows `WindowsApps`, uninstall the Store version and reinstall from python.org with "Add Python to environment variables" ticked.
 
+**Icon shows empty bars or a red "!"**
+
+Hover over the icon to read the reason. Each copy also writes a one-line status file next to its settings file in your user folder: `.claude_usage_tracker.log`, or `.claude_usage_tracker-<profile>.log` for a profile. It shows the latest usage reading or the latest error, and never contains your session key. "Session expired" means you need to paste a new session key (Set Session Key...).
+
+If you are on an older version and the icon is stuck on empty bars with no "!", update `claude_tray.py`: older versions could stop refreshing silently when Claude's usage data changed shape.
+
 **Avast flags a file as IDP.Generic**
 
 This is a false positive on batch files that launch Python scripts. Add the `claude_usage_tracker` folder to your Avast exclusions list, or simply run the app directly via PowerShell rather than using a `.bat` launcher.

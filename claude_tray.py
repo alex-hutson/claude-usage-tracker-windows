@@ -116,6 +116,29 @@ def load_config():
     return {"session_key": "", "org_id": ""}
 
 
+def _log(msg):
+    """Overwrite a small status file beside the settings file (never the key)."""
+    try:
+        path = CONFIG_PATH[:-5] + ".log" if CONFIG_PATH.endswith(".json") else CONFIG_PATH + ".log"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "  " + msg + "\n")
+    except Exception:
+        pass
+
+
+def _block(data, name):
+    """Return a usage block as a dict, even when the API sends null or omits it."""
+    v = (data or {}).get(name)
+    return v if isinstance(v, dict) else {}
+
+
+def _pct(data, name):
+    try:
+        return float(_block(data, name).get("utilization") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def save_config(cfg):
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
@@ -251,25 +274,23 @@ class Tracker:
 
     @property
     def session_pct(self):
-        return float((self.data or {}).get("five_hour", {}).get("utilization", 0))
+        return _pct(self.data, "five_hour")
 
     @property
     def weekly_pct(self):
-        return float((self.data or {}).get("seven_day", {}).get("utilization", 0))
+        return _pct(self.data, "seven_day")
 
     @property
     def opus_pct(self):
-        d = (self.data or {}).get("seven_day_opus") or {}
-        return float(d.get("utilization", 0))
+        return _pct(self.data, "seven_day_opus")
 
     @property
     def sonnet_pct(self):
-        d = (self.data or {}).get("seven_day_sonnet") or {}
-        return float(d.get("utilization", 0))
+        return _pct(self.data, "seven_day_sonnet")
 
     @property
     def reset_time(self):
-        raw = (self.data or {}).get("five_hour", {}).get("resets_at", "")
+        raw = _block(self.data, "five_hour").get("resets_at") or ""
         if not raw:
             return "--:--"
         try:
@@ -289,17 +310,31 @@ class Tracker:
             with self._lk:
                 self.data = data
                 self.err  = None
+            summary = {k: (v.get("utilization") if isinstance(v, dict) else v)
+                       for k, v in (data or {}).items()} if isinstance(data, dict) else type(data).__name__
+            _log(f"OK  {summary}")
         except requests.HTTPError as e:
             # A 4xx Response is falsy, so test against None explicitly
             code = e.response.status_code if e.response is not None else "?"
-            self.err = ("Session expired -- update key" if code == 401 else f"HTTP {code}")
+            self.err = ("Session expired -- update key" if code in (401, 403) else f"HTTP {code}")
+            _log(f"ERROR HTTP {code}")
         except Exception as e:
             self.err = str(e)[:80]
+            _log(f"ERROR {type(e).__name__}: {self.err}")
 
     def _loop(self):
         while True:
-            self._refresh()
-            self._update()
+            try:
+                self._refresh()
+                self._update()
+            except Exception as e:
+                # Never let one bad reading kill the loop and freeze the icon
+                self.err = f"{type(e).__name__}: {e}"[:80]
+                _log(f"LOOP ERROR {self.err}")
+                try:
+                    self._update()
+                except Exception:
+                    pass
             time.sleep(REFRESH_SECS)
 
     # --- Icon update ---
