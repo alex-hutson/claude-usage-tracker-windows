@@ -139,6 +139,41 @@ def _pct(data, name):
         return 0.0
 
 
+def _to_local(value):
+    """Turn an ISO string or a Unix time (seconds or ms) into a local datetime."""
+    from datetime import datetime, timezone
+    if value in (None, "", 0):
+        return None
+    try:
+        if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().isdigit()):
+            n = float(value)
+            if n > 1e12:
+                n /= 1000.0
+            return datetime.fromtimestamp(n, tz=timezone.utc).astimezone()
+        v = str(value).strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(v)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone()
+    except Exception:
+        return None
+
+
+def _reset_dt(data, name):
+    """Find the reset time of a usage block, whatever Claude now calls the field."""
+    b = _block(data, name)
+    for k in ("resets_at", "reset_at", "resetsAt", "resetAt", "reset_time", "next_reset", "window_end", "ends_at"):
+        dt = _to_local(b.get(k))
+        if dt:
+            return dt
+    for k, v in b.items():
+        if "reset" in k.lower() or k.lower().endswith(("_end", "_until")):
+            dt = _to_local(v)
+            if dt:
+                return dt
+    return None
+
+
 def save_config(cfg):
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
@@ -178,7 +213,7 @@ def _col(pct):
     return (220, 38, 38)
 
 
-def make_icon(session_pct=0, weekly_pct=0, error=False, accent=None):
+def make_icon(session_pct=0, weekly_pct=0, error=False, accent=None, has_session=True):
     W = H = 64
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d   = ImageDraw.Draw(img)
@@ -203,8 +238,9 @@ def make_icon(session_pct=0, weekly_pct=0, error=False, accent=None):
     # Session bar (top)
     sy0, sy1 = (10, 27) if accent else (8, 26)
     d.rounded_rectangle([bx0, sy0, bx1, sy1], radius=4, fill=track)
-    fw = max(4, int(bw * min(session_pct, 100) / 100))
-    d.rounded_rectangle([bx0, sy0, bx0+fw, sy1], radius=4, fill=_col(session_pct))
+    if has_session:
+        fw = max(4, int(bw * min(session_pct, 100) / 100))
+        d.rounded_rectangle([bx0, sy0, bx0+fw, sy1], radius=4, fill=_col(session_pct))
     d.text((bx0+3, sy0+1), "S", fill=(200, 200, 215), anchor="lt")
 
     # Weekly bar (bottom)
@@ -273,6 +309,26 @@ class Tracker:
     # --- Data properties ---
 
     @property
+    def has_session(self):
+        """False when the plan has no 5-hour session limit (e.g. Claude sends five_hour: null)."""
+        if not self.data:
+            return True
+        if _block(self.data, "five_hour"):
+            return True
+        for lim in (self.data.get("limits") or []):
+            if isinstance(lim, dict) and (lim.get("kind") == "session" or lim.get("group") == "session"):
+                return True
+        return False
+
+    @property
+    def session_line(self):
+        if not self.has_session:
+            return "Session: no limit on this plan"
+        if self.reset_time == "--:--":
+            return f"Session {self.session_pct:.0f}%, no window open"
+        return f"Session {self.session_pct:.0f}%, resets {self.reset_time}"
+
+    @property
     def session_pct(self):
         return _pct(self.data, "five_hour")
 
@@ -290,14 +346,22 @@ class Tracker:
 
     @property
     def reset_time(self):
-        raw = _block(self.data, "five_hour").get("resets_at") or ""
-        if not raw:
+        """Session (5-hour) reset: time only, with the day if it is not today."""
+        dt = _reset_dt(self.data, "five_hour")
+        if not dt:
             return "--:--"
-        try:
-            from datetime import datetime
-            return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone().strftime("%H:%M")
-        except Exception:
-            return raw[:16]
+        from datetime import datetime
+        if dt.date() != datetime.now().astimezone().date():
+            return dt.strftime("%a %H:%M")
+        return dt.strftime("%H:%M")
+
+    @property
+    def weekly_reset(self):
+        """Weekly (7-day) reset: day, date and time, e.g. Mon 10 Nov 14:00."""
+        dt = _reset_dt(self.data, "seven_day")
+        if not dt:
+            return "--"
+        return f"{dt.strftime('%a')} {dt.day} {dt.strftime('%b %H:%M')}"
 
     # --- Refresh ---
 
@@ -310,9 +374,8 @@ class Tracker:
             with self._lk:
                 self.data = data
                 self.err  = None
-            summary = {k: (v.get("utilization") if isinstance(v, dict) else v)
-                       for k, v in (data or {}).items()} if isinstance(data, dict) else type(data).__name__
-            _log(f"OK  {summary}")
+            # Usage figures and reset times only; no key or personal data in this response
+            _log("OK  " + json.dumps(data, default=str)[:3000])
         except requests.HTTPError as e:
             # A 4xx Response is falsy, so test against None explicitly
             code = e.response.status_code if e.response is not None else "?"
@@ -343,11 +406,13 @@ class Tracker:
         if not self.icon:
             return
         self.icon.icon  = make_icon(self.session_pct, self.weekly_pct,
-                                    error=bool(self.err), accent=self.accent)
+                                    error=bool(self.err), accent=self.accent,
+                                    has_session=self.has_session)
         name = self.label[:30]
         tooltip = (
             f"{name}  [!]  {self.err}" if self.err else
-            f"{name}  |  Session: {self.session_pct:.0f}%  |  Weekly: {self.weekly_pct:.0f}%  |  Resets: {self.reset_time}"
+            f"{name}\n{self.session_line}\n"
+            f"Weekly {self.weekly_pct:.0f}%, resets {self.weekly_reset}"
         )
         self.icon.title = tooltip[:TOOLTIP_MAX]
 
@@ -356,10 +421,15 @@ class Tracker:
     def _lbl_session(self, item):
         if self.err:
             return f"[!]  {self.err}"
+        if not self.has_session:
+            return "Session (5h):   no limit on this plan"
+        if self.reset_time == "--:--":
+            return f"Session (5h):   {self.session_pct:.1f}%   no window open"
         return f"Session (5h):   {self.session_pct:.1f}%   resets {self.reset_time}"
 
     def _lbl_weekly(self, item):
-        return f"Weekly  (7d):   {self.weekly_pct:.1f}%" if self.data else "Weekly  (7d):   --"
+        return (f"Weekly  (7d):   {self.weekly_pct:.1f}%   resets {self.weekly_reset}"
+                if self.data else "Weekly  (7d):   --")
 
     def _lbl_opus(self, item):
         if not self.data:
@@ -431,9 +501,9 @@ class Tracker:
             self._update()
             messagebox.showinfo("Claude Usage Tracker",
                                 f"Connected to: {_org_label(org)}\n\n"
-                                f"Session: {self.session_pct:.1f}%\n"
+                                f"{self.session_line}\n"
                                 f"Weekly:  {self.weekly_pct:.1f}%\n"
-                                f"Resets:  {self.reset_time}", parent=root)
+                                f"Weekly resets:  {self.weekly_reset}", parent=root)
             root.destroy()
 
         def on_ok(event=None):

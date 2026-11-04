@@ -13,7 +13,7 @@ The icon displays two colour-coded progress bars:
 - **S** — Session usage (5-hour rolling window)
 - **W** — Weekly usage (7-day rolling total)
 
-Colours shift green → amber → orange → red as usage increases. Hover over the icon for a full summary including reset time.
+Colours shift green → amber → orange → red as usage increases. Hover over the icon for a full summary: the session reset time and the day, date and time of the weekly reset.
 
 Right-click the icon for a menu with:
 - Session %, Weekly %, and Sonnet % readouts
@@ -168,7 +168,11 @@ The path should contain `Programs\Python` not `WindowsApps`. If it shows `Window
 
 **Icon shows empty bars or a red "!"**
 
-Hover over the icon to read the reason. Each copy also writes a one-line status file next to its settings file in your user folder: `.claude_usage_tracker.log`, or `.claude_usage_tracker-<profile>.log` for a profile. It shows the latest usage reading or the latest error, and never contains your session key. "Session expired" means you need to paste a new session key (Set Session Key...).
+Hover over the icon to read the reason. Each copy also writes a one-line status file next to its settings file in your user folder: `.claude_usage_tracker.log`, or `.claude_usage_tracker-<profile>.log` for a profile. It shows Claude's latest usage reply (percentages and reset times) or the latest error, and never contains your session key. "Session expired" means you need to paste a new session key (Set Session Key...).
+
+**"Session: no limit on this plan"**
+
+Some plans have no 5-hour session limit, only a weekly one. Claude then sends no session figures, so the top bar stays empty and the tooltip shows the weekly percentage and its reset date. "Session 0%, no window open" means the plan has a session limit but you have not used Claude since the last window ended.
 
 If you are on an older version and the icon is stuck on empty bars with no "!", update `claude_tray.py`: older versions could stop refreshing silently when Claude's usage data changed shape.
 
