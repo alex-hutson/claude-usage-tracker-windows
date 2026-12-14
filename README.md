@@ -40,7 +40,7 @@ Download from https://www.python.org/downloads/ and during install make sure to 
 Open PowerShell in the project folder and run:
 
 ```powershell
-python -m pip install pystray pillow requests
+python -m pip install pystray pillow requests curl_cffi
 ```
 
 Or run `install.bat` from the folder.
@@ -169,6 +169,8 @@ The path should contain `Programs\Python` not `WindowsApps`. If it shows `Window
 **Icon shows empty bars or a red "!"**
 
 Hover over the icon to read the reason. Each copy also writes a one-line status file next to its settings file in your user folder: `.claude_usage_tracker.log`, or `.claude_usage_tracker-<profile>.log` for a profile. It shows Claude's latest usage reply (percentages and reset times) or the latest error, and never contains your session key. "Session expired" means you need to paste a new session key (Set Session Key...).
+
+"Blocked by Cloudflare check" means claude.ai's bot protection refused the request. Your key is fine. The tracker uses `curl_cffi` to connect the way Chrome does, which avoids this; if you see it, check `curl_cffi` is installed (`python -m pip install curl_cffi`). Without it the tracker falls back to `requests`, which Cloudflare often blocks.
 
 **"Session: no limit on this plan"**
 

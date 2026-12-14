@@ -12,7 +12,7 @@ Opus usage     = 7-day Opus-specific total
 The icon colour shifts green -> amber -> orange -> red as you use more.
 Hover over the icon for a full summary including reset time.
 
-Requirements:  pip install pystray pillow requests
+Requirements:  pip install pystray pillow requests curl_cffi
 Run silently:  pythonw claude_tray.py
 Run with log:  python  claude_tray.py
 
@@ -30,6 +30,13 @@ With no --profile, the original single-account settings file is used.
 
 import os, re, sys, json, time, argparse, threading, webbrowser
 import requests
+try:
+    # Connects the way Chrome does, so Cloudflare does not challenge it
+    from curl_cffi import requests as _http
+    _IMPERSONATE = {"impersonate": "chrome"}
+except ImportError:
+    _http = requests
+    _IMPERSONATE = {}
 from PIL import Image, ImageDraw
 import pystray
 from pystray import MenuItem as Item, Menu
@@ -183,23 +190,33 @@ def save_config(cfg):
 # Claude API
 # ---------------------------------------------------------------------------
 
+class ApiError(Exception):
+    """An error reply from claude.ai; cloudflare=True when it was a bot check, not a login problem."""
+    def __init__(self, code, cloudflare=False):
+        self.code, self.cloudflare = code, cloudflare
+        super().__init__(f"HTTP {code}" + (" (Cloudflare check)" if cloudflare else ""))
+
+
 def _hdrs(key):
-    return {**API_HEADERS, "Cookie": f"sessionKey={key}"}
+    # With impersonation, curl_cffi sets Chrome's own User-Agent; a mismatched one gets challenged
+    base = {"Accept": "application/json"} if _IMPERSONATE else API_HEADERS
+    return {**base, "Cookie": f"sessionKey={key}"}
+
+
+def _get(url, key):
+    r = _http.get(url, headers=_hdrs(key), timeout=15, **_IMPERSONATE)
+    if r.status_code >= 400:
+        cf = bool(r.headers.get("cf-mitigated")) or "Just a moment" in (r.text or "")[:2000]
+        raise ApiError(r.status_code, cf)
+    return r.json()
 
 
 def api_get_orgs(key):
-    r = requests.get("https://claude.ai/api/organizations", headers=_hdrs(key), timeout=10)
-    r.raise_for_status()
-    return r.json()
+    return _get("https://claude.ai/api/organizations", key)
 
 
 def api_get_usage(key, org_id):
-    r = requests.get(
-        f"https://claude.ai/api/organizations/{org_id}/usage",
-        headers=_hdrs(key), timeout=10
-    )
-    r.raise_for_status()
-    return r.json()
+    return _get(f"https://claude.ai/api/organizations/{org_id}/usage", key)
 
 
 # ---------------------------------------------------------------------------
@@ -376,11 +393,14 @@ class Tracker:
                 self.err  = None
             # Usage figures and reset times only; no key or personal data in this response
             _log("OK  " + json.dumps(data, default=str)[:3000])
-        except requests.HTTPError as e:
-            # A 4xx Response is falsy, so test against None explicitly
-            code = e.response.status_code if e.response is not None else "?"
-            self.err = ("Session expired -- update key" if code in (401, 403) else f"HTTP {code}")
-            _log(f"ERROR HTTP {code}")
+        except ApiError as e:
+            if e.cloudflare:
+                self.err = "Blocked by Cloudflare check, retrying"
+            elif e.code in (401, 403):
+                self.err = "Session expired -- update key"
+            else:
+                self.err = f"HTTP {e.code}"
+            _log(f"ERROR {e}  (client: {'curl_cffi' if _IMPERSONATE else 'requests'})")
         except Exception as e:
             self.err = str(e)[:80]
             _log(f"ERROR {type(e).__name__}: {self.err}")
